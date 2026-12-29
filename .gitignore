@@ -53,3 +53,14 @@ ai-service/.env
 .DS_Store
 Thumbs.db
 *.tmp
+# Additional environment secret protection
+.env.*
+.env.txt
+*.env.txt
+ai-service/.env.txt
+
+# Allow safe environment templates
+!.env.example
+!backend/.env.example
+!ai-service/.env.example
+!frontend/.env.example
