@@ -1,6 +1,8 @@
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+import secrets
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.config.settings import settings
 from app.routes import health_router, questions_router, evaluation_router, recommendations_router, mcq_router, analysis_router
@@ -53,6 +55,74 @@ app = FastAPI(
     openapi_url="/openapi.json" if expose_docs else None,
     lifespan=lifespan
 )
+
+@app.middleware("http")
+async def internal_service_auth(request: Request, call_next):
+    """
+    Authenticate requests between Spring Boot and FastAPI.
+    """
+
+    path = request.url.path
+
+    # Allow CORS preflight requests.
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    # Public liveness endpoint.
+    if path == "/health":
+        return await call_next(request)
+
+    # Keep local launcher readiness checks working.
+    # In production, only basic readiness is public.
+    if path == "/ready":
+        if not is_production:
+            return await call_next(request)
+
+        check = request.query_params.get(
+            "check_connectivity", ""
+        ).strip().lower()
+
+        if check not in {"true", "1", "yes"}:
+            return await call_next(request)
+
+    # Documentation is available without authentication
+    # only in development.
+    if not is_production and path in {
+        "/docs",
+        "/redoc",
+        "/openapi.json"
+    }:
+        return await call_next(request)
+
+    expected_secret = (
+        settings.AI_SERVICE_SECRET or ""
+    ).strip()
+
+    # Never allow protected requests without configuration.
+    if not expected_secret:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Internal authentication is not configured."
+            }
+        )
+
+    provided_secret = request.headers.get(
+        "X-Internal-Service-Key", ""
+    ).strip()
+
+    # Constant-time secret comparison.
+    if not provided_secret or not secrets.compare_digest(
+        provided_secret, expected_secret
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={
+                "detail": "Unauthorized internal service request."
+            }
+        )
+
+    return await call_next(request)
 
 # CORS Middleware setup
 app.add_middleware(
